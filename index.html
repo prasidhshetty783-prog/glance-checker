@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Glance Checker — NHTSA eye-glance analysis</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --panel:#ffffff; --ink:#16181d; --muted:#5d6472; --line:#e3e6eb;
+    --road:#2f9e44; --off:#e8590c; --lost:#868e96; --blink:#c5cbd3; --accent:#1c63d5;
+    --pass:#2b8a3e; --passbg:#e6f4e8; --fail:#c92a2a; --failbg:#fdecec; --warnbg:#fff6df; --warn:#8a5a00;
+    --r:10px; --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+  header{display:flex;align-items:center;gap:16px;padding:14px 22px;background:var(--panel);border-bottom:1px solid var(--line)}
+  header h1{font-size:17px;margin:0;font-weight:650}
+  header .sub{color:var(--muted);font-size:13px}
+  #status{margin-left:auto;font-size:12.5px;padding:5px 10px;border-radius:99px;background:#eef1f5;color:var(--muted)}
+  #status.ok{background:var(--passbg);color:var(--pass)} #status.err{background:var(--failbg);color:var(--fail)}
+  main{display:grid;grid-template-columns:minmax(420px,1.35fr) minmax(380px,1fr);gap:18px;padding:18px 22px;align-items:start}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:16px}
+  .card + .card{margin-top:14px}
+  h2{font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:0 0 10px;font-weight:650;display:flex;align-items:center;gap:8px}
+  h2 .n{display:inline-grid;place-items:center;width:20px;height:20px;border-radius:50%;background:var(--ink);color:#fff;font-size:11px;letter-spacing:0}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  .row + .row{margin-top:8px}
+  button,select,input[type=text],input[type=number]{font:inherit;border:1px solid var(--line);border-radius:8px;padding:7px 11px;background:#fff;color:var(--ink)}
+  button{cursor:pointer;font-weight:550}
+  button:hover{border-color:#c6ccd5}
+  button.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  button.primary kbd{background:rgba(255,255,255,.18);border-color:rgba(255,255,255,.45);color:#fff}
+  button.road{border-color:var(--road);color:var(--road)} button.offb{border-color:var(--off);color:var(--off)}
+  button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
+  button:disabled{opacity:.45;cursor:not-allowed}
+  label.small{font-size:12.5px;color:var(--muted)}
+  kbd{font:11px var(--mono);border:1px solid var(--line);border-bottom-width:2px;border-radius:4px;padding:1px 5px;background:#fafbfc}
+  .stage{position:relative;background:#0e1013;border-radius:var(--r);overflow:hidden;aspect-ratio:16/9;display:grid;place-items:center}
+  .stage video,.stage canvas{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+  .stage .empty{color:#9aa3b2;text-align:center;padding:30px;font-size:13.5px;max-width:420px}
+  #badge{position:absolute;top:12px;left:12px;padding:6px 12px;border-radius:99px;font-weight:650;font-size:13px;background:#333;color:#fff;display:none}
+  #hud{position:absolute;top:12px;right:12px;font:12px var(--mono);color:#dfe3ea;background:rgba(0,0,0,.45);padding:6px 9px;border-radius:7px;display:none;text-align:right}
+  #taskBanner{position:absolute;bottom:12px;left:12px;right:12px;padding:8px 12px;border-radius:8px;background:rgba(232,89,12,.92);color:#fff;font-weight:600;display:none}
+  .videoBar{display:none;gap:8px;align-items:center;margin-top:10px}
+  .videoBar input[type=range]{flex:1}
+  #timeline{width:100%;height:84px;display:block;margin-top:12px;border-radius:8px;background:#fbfbfc;border:1px solid var(--line);cursor:pointer}
+  .legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px;flex-wrap:wrap}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+  .help{font-size:12.5px;color:var(--muted);margin:6px 0 0}
+  .calchips{display:flex;gap:6px;flex-wrap:wrap;margin-top:8px}
+  .chip{font-size:12px;padding:3px 9px;border-radius:99px;background:#eef1f5;color:var(--muted)}
+  .chip.good{background:var(--passbg);color:var(--pass)} .chip.bad{background:var(--failbg);color:var(--fail)}
+  textarea{width:100%;font:13px var(--mono);border:1px solid var(--line);border-radius:8px;padding:8px;resize:vertical;min-height:120px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+  th{font-size:11.5px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em}
+  td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+  .pf{display:inline-block;font-size:11.5px;font-weight:700;padding:2px 8px;border-radius:99px}
+  .pf.p{background:var(--passbg);color:var(--pass)} .pf.f{background:var(--failbg);color:var(--fail)} .pf.na{background:#eef1f5;color:var(--muted)}
+  td.bad{color:var(--fail);font-weight:600}
+  tr.cur td{background:#fff4ec}
+  .tabs{display:flex;gap:4px;margin-bottom:12px;border-bottom:1px solid var(--line)}
+  .tabs button{border:none;border-bottom:2px solid transparent;border-radius:0;background:none;padding:8px 10px;color:var(--muted)}
+  .tabs button.on{border-bottom-color:var(--ink);color:var(--ink);background:none}
+  .note{background:var(--warnbg);color:var(--warn);border-radius:8px;padding:9px 11px;font-size:12.5px;margin-top:10px}
+  .glist{max-height:220px;overflow:auto;margin-top:10px;border:1px solid var(--line);border-radius:8px}
+  .glist td{padding:5px 8px}
+  .crit{font-size:12.5px;color:var(--muted);margin-top:10px;line-height:1.6}
+  details summary{cursor:pointer;color:var(--muted);font-size:13px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px}
+  .slider{display:flex;flex-direction:column;gap:2px}
+  .slider span{font-size:12px;color:var(--muted)}
+  @media (max-width:980px){main{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Glance Checker</h1>
+  <span class="sub">Eye-glance analysis against NHTSA visual-manual criteria · AENG 545 Backseat Drivers</span>
+  <span id="status">Loading face tracker…</span>
+</header>
+
+<main>
+  <!-- LEFT: video + timeline -->
+  <section>
+    <div class="card">
+      <div class="stage" id="stage">
+        <div class="empty" id="empty">
+          <b style="color:#e6e9ef">No video yet.</b><br>
+          Pick your phone camera, or load a video you recorded on the phone (recommended).
+        </div>
+        <video id="video" playsinline muted></video>
+        <canvas id="overlay"></canvas>
+        <div id="badge"></div>
+        <div id="hud"></div>
+        <div id="taskBanner"></div>
+      </div>
+      <div class="videoBar" id="videoBar">
+        <button id="playBtn">Play</button>
+        <select id="rate" title="Playback speed while analysing">
+          <option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option>
+        </select>
+        <input type="range" id="seek" min="0" max="1000" value="0">
+        <span id="tlabel" style="font:12px var(--mono);color:var(--muted);min-width:110px;text-align:right">0:00.0 / 0:00.0</span>
+      </div>
+      <canvas id="timeline"></canvas>
+      <div class="legend">
+        <span><i style="background:var(--road)"></i>Eyes on road</span>
+        <span><i style="background:var(--off)"></i>Eyes off road</span>
+        <span><i style="background:var(--lost)"></i>Face not found</span>
+        <span><i style="background:#1c63d5;opacity:.6"></i>Task</span>
+        <span><i style="background:#7048e8;opacity:.35"></i>Calibration</span>
+        <span style="margin-left:auto">Click the timeline to jump (video mode)</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="tabs">
+        <button class="on" data-tab="tasksTab">This participant</button>
+        <button data-tab="allTab">All participants</button>
+      </div>
+      <div id="tasksTab">
+        <table id="resTable"><thead><tr>
+          <th>Task</th><th class="num">Time s</th><th class="num">Glances</th><th class="num">Mean s</th>
+          <th class="num">&gt;2 s</th><th class="num">Longest s</th><th class="num">TEORT s</th><th>NHTSA</th>
+        </tr></thead><tbody></tbody></table>
+        <div class="crit">Pass = mean off-road glance &lt; 2.0 s, no more than 15% of glances (rounded up) longer than 2.0 s, and total eyes-off-road time (TEORT) ≤ 12.0 s for one task. A task is acceptable when ≥ 85% of participants pass (21 of 24 in NHTSA's protocol).</div>
+        <details style="margin-top:10px"><summary>Glance list for the selected task (untick a glance to exclude a false detection)</summary>
+          <div class="glist"><table id="gTable"><thead><tr><th>#</th><th class="num">Start s</th><th class="num">Duration s</th><th>Use</th></tr></thead><tbody></tbody></table></div>
+        </details>
+        <div class="row" style="margin-top:12px">
+          <button id="saveSession" class="primary">Save participant</button>
+          <button id="csvBtn">Download CSV</button>
+          <button id="copyBtn">Copy results</button>
+        </div>
+      </div>
+      <div id="allTab" style="display:none">
+        <table id="allTable"><thead><tr><th>Task</th><th>Condition</th><th class="num">Passed</th><th class="num">Pass rate</th><th>≥ 85%?</th></tr></thead><tbody></tbody></table>
+        <div class="help" id="sessCount"></div>
+        <div class="row" style="margin-top:12px">
+          <button id="exportJson">Export all (JSON)</button>
+          <input type="file" id="importJson" accept=".json" style="display:none"><button onclick="document.getElementById('importJson').click()">Import teammate's JSON</button>
+          <button id="allCsv">Download summary CSV</button>
+          <button id="clearAll" style="margin-left:auto;color:var(--fail)">Clear saved</button>
+        </div>
+        <div class="glist" style="max-height:180px"><table id="sessTable"><thead><tr><th>Participant</th><th>Condition</th><th>Saved</th><th></th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- RIGHT: steps -->
+  <section>
+    <div class="card">
+      <h2><span class="n">1</span>Video source</h2>
+      <div class="row">
+        <button id="fileBtn" class="primary">Load phone recording…</button>
+        <input type="file" id="fileIn" accept="video/*" style="display:none">
+        <span class="small" style="color:var(--muted)">or</span>
+        <select id="camSel"><option value="">Live camera…</option></select>
+        <button id="camBtn">Start live</button>
+      </div>
+      <p class="help">Recording on the phone (60 fps if possible) and loading the file is the most accurate: you can replay, re-check and fix. Live mode needs the phone connected as a webcam (see the setup guide).</p>
+    </div>
+
+    <div class="card">
+      <h2><span class="n">2</span>Session</h2>
+      <div class="grid2">
+        <label class="slider"><span>Participant ID</span><input type="text" id="pid" placeholder="P1"></label>
+        <label class="slider"><span>Condition</span><input type="text" id="cond" placeholder="Hybrid / Touch-only"></label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2><span class="n">3</span>Calibrate (per participant)</h2>
+      <div class="row">
+        <button class="road" id="calRoad">Road · 2 s <kbd>1</kbd></button>
+        <button class="offb" id="calScreen">Screen · 2 s <kbd>2</kbd></button>
+        <button class="offb" id="calWheel">Wheel / other · 2 s <kbd>3</kbd></button>
+        <button id="calClear">Clear</button>
+      </div>
+      <p class="help">Ask the driver to look at the road scene, press <b>Road</b>; then look at the screen centre, press <b>Screen</b>. In video mode the 2 s window starts at the current frame while the video plays. Do it at the start of every session.</p>
+      <div class="calchips" id="calChips"></div>
+      <details style="margin-top:10px"><summary>Sensitivity settings</summary>
+        <div class="grid2" style="margin-top:10px">
+          <label class="slider"><span>Road zone size: <b id="rzV">3.0</b></span><input type="range" id="rz" min="1.5" max="6" step="0.1" value="3"></label>
+          <label class="slider"><span>Ignore off-road blips under (ms): <b id="minGV">100</b></span><input type="range" id="minG" min="0" max="300" step="10" value="100"></label>
+          <label class="slider"><span>Bridge on-road gaps under (ms): <b id="bridgeV">100</b></span><input type="range" id="bridge" min="0" max="300" step="10" value="100"></label>
+          <label class="slider"><span>Face not found counts as</span>
+            <select id="lostAs"><option value="off" selected>Eyes off road</option><option value="road">Eyes on road</option></select></label>
+        </div>
+        <p class="help">Results update instantly. Change settings once, then keep them fixed for every participant, and report them.</p>
+      </details>
+    </div>
+
+    <div class="card">
+      <h2><span class="n">4</span>Tasks</h2>
+      <textarea id="taskList" spellcheck="false">Volume up 3 steps
+Next track
+Answer call
+Set cruise + change gap
+Temperature +2
+Defrost on
+Navigate to Home
+Play named playlist</textarea>
+      <div class="row" style="margin-top:8px">
+        <button id="startTask" class="primary">Start next task <kbd>S</kbd></button>
+        <button id="endTask">End task <kbd>E</kbd></button>
+        <button id="undoTask">Undo last</button>
+      </div>
+      <p class="help">Press <kbd>S</kbd> when you finish reading the task prompt, <kbd>E</kbd> when the driver completes it. In video mode you can mark tasks while replaying. <kbd>Space</kbd> plays/pauses.</p>
+      <div class="note" id="fpsNote" style="display:none"></div>
+    </div>
+  </section>
+</main>
+
+<script type="module">
+/* =========================================================
+   Glance Checker — single-file tool
+   Face + iris landmarks: MediaPipe Face Landmarker (runs locally in the browser)
+   ========================================================= */
+const MP_VER = "1.2.3";
+const MP_URLS = [
+  `https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@${MP_VER}`,
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision"
+];
+const MODEL_URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task";
+
+const $ = id => document.getElementById(id);
+const S = {
+  mode: null,          // 'live' | 'video'
+  landmarker: null,
+  frames: new Map(),   // key: ms (int) -> {t, f:[hx,hy,ex,ey], open, face}
+  cal: [],             // {label:'road'|'screen'|'wheel', t0, t1}
+  tasks: [],           // {name, t0, t1}
+  excluded: new Set(), // "taskIdx:startMs"
+  liveT0: 0, lastMpTs: 0, calPending: null, selTask: 0,
+  fpsSamples: [],
+};
+
+/* ---------- face tracker ---------- */
+async function loadTracker(){
+  let lib=null, base=null;
+  for (const u of MP_URLS){
+    try { lib = await import(`${u}/vision_bundle.mjs`); base=u; break; } catch(e){ /* try next */ }
+  }
+  if(!lib) throw new Error("Could not download the face tracker library (internet needed the first time).");
+  const files = await lib.FilesetResolver.forVisionTasks(`${base}/wasm`);
+  const opts = (delegate)=>({ baseOptions:{ modelAssetPath: MODEL_URL, delegate },
+    runningMode:"VIDEO", numFaces:1, outputFaceBlendshapes:false, outputFacialTransformationMatrixes:false });
+  try { S.landmarker = await lib.FaceLandmarker.createFromOptions(files, opts("GPU")); }
+  catch(e){ S.landmarker = await lib.FaceLandmarker.createFromOptions(files, opts("CPU")); }
+}
+function setStatus(txt, cls){ const el=$("status"); el.textContent=txt; el.className=cls||""; }
+loadTracker().then(()=>setStatus("Face tracker ready","ok"))
+             .catch(e=>setStatus("Face tracker failed: "+e.message,"err"));
+
+/* ---------- features from landmarks ---------- */
+// Head: nose tip offset within the face box. Eyes: iris offset within each eye. All unitless.
+function features(lm){
+  const P=i=>lm[i];
+  const faceW = dist(P(234),P(454)) || 1e-6, faceH = dist(P(10),P(152)) || 1e-6;
+  const midX=(P(234).x+P(454).x)/2, midY=(P(10).y+P(152).y)/2;
+  const hx=(P(1).x-midX)/faceW, hy=(P(1).y-midY)/faceH;
+  const eye=(o,i,up,lo,iris)=>{
+    const a=P(o), b=P(i), c=P(iris);
+    const vx=b.x-a.x, vy=b.y-a.y, w=Math.hypot(vx,vy)||1e-6;
+    const mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
+    const along=((c.x-mx)*vx+(c.y-my)*vy)/(w*w);           // -0.5..0.5 along eye
+    const lidMid=(P(up).y+P(lo).y)/2;
+    const vert=(c.y-lidMid)/w;
+    const open=Math.abs(P(lo).y-P(up).y)/w;
+    return [along,vert,open];
+  };
+  const r=eye(33,133,159,145,468), l=eye(362,263,386,374,473);
+  return { f:[hx,hy,(r[0]+l[0])/2,(r[1]+l[1])/2], open:(r[2]+l[2])/2 };
+}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+
+/* ---------- per-frame processing ---------- */
+function processFrame(tMs){
+  const v=$("video"); if(!S.landmarker||v.readyState<2) return null;
+  let ts=performance.now(); if(ts<=S.lastMpTs) ts=S.lastMpTs+1; S.lastMpTs=ts;
+  let res; try{ res=S.landmarker.detectForVideo(v, ts); }catch(e){ return null; }
+  const key=Math.round(tMs);
+  let rec;
+  if(res.faceLandmarks && res.faceLandmarks.length){
+    const lm=res.faceLandmarks[0], ft=features(lm);
+    rec={t:key, f:ft.f, open:ft.open, face:true, lm};
+  } else rec={t:key, face:false};
+  // replace frames within ±8 ms (re-analysis of the same video span)
+  for(let k=key-8;k<=key+8;k++) if(S.frames.has(k)) S.frames.delete(k);
+  S.frames.set(key,{t:rec.t,f:rec.f,open:rec.open,face:rec.face});
+  S.fpsSamples.push(performance.now()); if(S.fpsSamples.length>60) S.fpsSamples.shift();
+  if(S.calPending && tMs>=S.calPending.t0){
+    if(tMs>=S.calPending.t0+2000){ S.cal.push({label:S.calPending.label,t0:S.calPending.t0,t1:tMs}); S.calPending=null; recompute(); }
+  }
+  return rec;
+}
+
+/* ---------- classification ---------- */
+const FLOOR=[0.015,0.015,0.02,0.02];
+let MODEL=null;
+function buildModel(){
+  const frames=sortedFrames();
+  const groups={};
+  for(const c of S.cal){
+    const fs=frames.filter(fr=>fr.face&&fr.t>=c.t0&&fr.t<=c.t1);
+    (groups[c.label]=groups[c.label]||[]).push(...fs);
+  }
+  const stat=arr=>{ if(!arr||arr.length<5) return null;
+    const m=[0,0,0,0], s=[0,0,0,0]; let o=0;
+    arr.forEach(fr=>{fr.f.forEach((x,i)=>m[i]+=x); o+=fr.open}); m.forEach((_,i)=>m[i]/=arr.length); o/=arr.length;
+    arr.forEach(fr=>fr.f.forEach((x,i)=>s[i]+=(x-m[i])**2)); s.forEach((_,i)=>s[i]=Math.sqrt(s[i]/arr.length));
+    return {m,s,open:o,n:arr.length}; };
+  const road=stat(groups.road);
+  const offs=["screen","wheel"].map(k=>({k,st:stat(groups[k])})).filter(x=>x.st);
+  if(!road){ MODEL=null; return; }
+  const scale=road.s.map((x,i)=>Math.max(x*1.0,FLOOR[i]));
+  let blinkT=road.open*0.45; offs.forEach(o=>blinkT=Math.min(blinkT,o.st.open*0.6));
+  MODEL={road,offs,scale,blinkT,counts:{road:road.n,...Object.fromEntries(offs.map(o=>[o.k,o.st.n]))}};
+}
+function nd(f,m){ let d=0; for(let i=0;i<4;i++){ d+=((f[i]-m[i])/MODEL.scale[i])**2 } return Math.sqrt(d) }
+function classify(fr){
+  if(!fr.face) return "lost";
+  if(!MODEL) return "unk";
+  if(fr.open<MODEL.blinkT) return "blink";
+  const dr=nd(fr.f,MODEL.road.m);
+  const rz=+$("rz").value;
+  for(const o of MODEL.offs){ if(nd(fr.f,o.st.m)<dr) return "off"; }
+  return dr>rz ? "off" : "road";
+}
+
+/* ---------- glance extraction ---------- */
+function sortedFrames(){ return [...S.frames.values()].sort((a,b)=>a.t-b.t) }
+function labelSeries(frames){
+  const lostAs=$("lostAs").value;
+  let lab=frames.map(classify);
+  // blinks: short runs (<300 ms) inherit the previous state; long runs are treated as looking down -> classify by features
+  for(let i=0;i<lab.length;i++){
+    if(lab[i]!=="blink") continue;
+    let j=i; while(j<lab.length&&lab[j]==="blink") j++;
+    const dur=(frames[Math.min(j,frames.length-1)].t-frames[i].t);
+    const prev=i>0?lab[i-1]:"road";
+    for(let k=i;k<j;k++){
+      if(dur<300) lab[k]=prev;
+      else { const fr=frames[k]; const dr=nd(fr.f,MODEL.road.m); lab[k]=(MODEL.offs.some(o=>nd(fr.f,o.st.m)<dr)||dr>+$("rz").value)?"off":"road"; }
+    }
+    i=j-1;
+  }
+  return lab.map(l=>l==="lost"?(lostAs==="off"?"off":"road"):l==="unk"?"road":l);
+}
+// returns glances [{s,e,d}] in ms, clipped to [t0,t1]
+function glancesIn(t0,t1){
+  const frames=sortedFrames().filter(fr=>fr.t>=t0&&fr.t<=t1);
+  if(frames.length<2||!MODEL) return {glances:[],frames};
+  const lab=labelSeries(frames);
+  const dt=median(frames.slice(1).map((f,i)=>f.t-frames[i].t))||33;
+  let segs=[]; let cur=null;
+  for(let i=0;i<frames.length;i++){
+    const end=(i+1<frames.length?frames[i+1].t:frames[i].t+dt);
+    if(lab[i]==="off"){ if(!cur) cur={s:frames[i].t,e:end}; else cur.e=end; }
+    else if(cur){ segs.push(cur); cur=null; }
+  }
+  if(cur) segs.push(cur);
+  const bridge=+$("bridge").value, minG=+$("minG").value;
+  const merged=[];
+  for(const g of segs){ const last=merged[merged.length-1];
+    if(last && g.s-last.e<bridge) last.e=g.e; else merged.push({...g}); }
+  const out=merged.filter(g=>g.e-g.s>=minG).map(g=>({s:g.s,e:Math.min(g.e,t1),d:Math.min(g.e,t1)-g.s}));
+  return {glances:out,frames,dt};
+}
+function median(a){ if(!a.length) return 0; const b=[...a].sort((x,y)=>x-y); return b[Math.floor(b.length/2)] }
+
+function taskMetrics(task, idx){
+  const t1=task.t1??currentTime();
+  const {glances,dt}=glancesIn(task.t0,t1);
+  const used=glances.filter(g=>!S.excluded.has(`${idx}:${Math.round(g.s)}`));
+  const n=used.length, durs=used.map(g=>g.d/1000);
+  const mean=n?durs.reduce((a,b)=>a+b,0)/n:0;
+  const long=durs.filter(d=>d>2.0).length;
+  const teort=durs.reduce((a,b)=>a+b,0);
+  const allowedLong=Math.ceil(0.15*n);
+  const c1=n===0||mean<2.0, c2=long<=allowedLong, c3=teort<=12.0;
+  return {name:task.name, time:(t1-task.t0)/1000, n, mean, long, longPct:n?long/n:0, max:n?Math.max(...durs):0,
+          teort, c1,c2,c3, pass:c1&&c2&&c3, glances, open:task.t1==null, dt};
+}
+// expose pure logic for testing
+window.GC={S,features,glancesIn,taskMetrics,buildModel,recompute:()=>recompute()};
+
+/* ---------- live camera ---------- */
+async function listCams(){
+  try{
+    const devs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==="videoinput");
+    const sel=$("camSel"); const keep=sel.value; sel.innerHTML='<option value="">Live camera…</option>';
+    devs.forEach((d,i)=>{ const o=document.createElement("option"); o.value=d.deviceId; o.textContent=d.label||`Camera ${i+1}`; sel.appendChild(o); });
+    if(keep) sel.value=keep;
+  }catch(e){}
+}
+listCams();
+$("camBtn").onclick=async()=>{
+  try{
+    const id=$("camSel").value;
+    const stream=await navigator.mediaDevices.getUserMedia({video:id?{deviceId:{exact:id},frameRate:{ideal:60},width:{ideal:1280}}:{frameRate:{ideal:60},width:{ideal:1280}},audio:false});
+    resetSession(); S.mode="live";
+    const v=$("video"); v.srcObject=stream; v.src=""; await v.play();
+    S.liveT0=performance.now(); showStage(); $("videoBar").style.display="none";
+    listCams(); loopLive();
+  }catch(e){ setStatus("Camera not available: "+e.message,"err"); }
+};
+function loopLive(){
+  if(S.mode!=="live") return;
+  const t=performance.now()-S.liveT0;
+  const rec=processFrame(t); draw(rec);
+  requestAnimationFrame(loopLive);
+}
+
+/* ---------- video file ---------- */
+$("fileBtn").onclick=()=>$("fileIn").click();
+$("fileIn").onchange=e=>{
+  const f=e.target.files[0]; if(!f) return;
+  resetSession(); S.mode="video";
+  const v=$("video"); v.srcObject=null; v.src=URL.createObjectURL(f); v.playbackRate=+$("rate").value;
+  v.onloadedmetadata=()=>{ showStage(); $("videoBar").style.display="flex"; updateTime(); drawTimeline(); };
+  if(!$("pid").value) $("pid").value=f.name.replace(/\.[^.]+$/,"").slice(0,24);
+  if("requestVideoFrameCallback" in v){
+    const cb=(now,meta)=>{ if(S.mode==="video"){ if(!v.paused){ const rec=processFrame(meta.mediaTime*1000); draw(rec);} v.requestVideoFrameCallback(cb);} };
+    v.requestVideoFrameCallback(cb);
+  } else {
+    const loop=()=>{ if(S.mode!=="video")return; if(!v.paused){const rec=processFrame(v.currentTime*1000); draw(rec);} requestAnimationFrame(loop); }; loop();
+  }
+};
+$("playBtn").onclick=togglePlay;
+function togglePlay(){ const v=$("video"); if(S.mode!=="video")return; if(v.paused){v.playbackRate=+$("rate").value; v.play();} else v.pause(); }
+$("video").addEventListener("play",()=>$("playBtn").textContent="Pause");
+$("video").addEventListener("pause",()=>{$("playBtn").textContent="Play"; recompute();});
+$("video").addEventListener("timeupdate",updateTime);
+$("rate").onchange=()=>{$("video").playbackRate=+$("rate").value};
+$("seek").oninput=()=>{ const v=$("video"); if(v.duration) v.currentTime=$("seek").value/1000*v.duration; };
+function updateTime(){ const v=$("video"); if(S.mode!=="video"||!v.duration) return;
+  $("seek").value=Math.round(v.currentTime/v.duration*1000);
+  $("tlabel").textContent=`${fmtT(v.currentTime*1000)} / ${fmtT(v.duration*1000)}`; }
+function fmtT(ms){ const s=ms/1000; return `${Math.floor(s/60)}:${(s%60).toFixed(1).padStart(4,"0")}` }
+function currentTime(){ return S.mode==="video"?$("video").currentTime*1000:performance.now()-S.liveT0 }
+
+function showStage(){ $("empty").style.display="none"; $("badge").style.display="block"; $("hud").style.display="block"; }
+function resetSession(){
+  const v=$("video"); if(v.srcObject){ v.srcObject.getTracks().forEach(t=>t.stop()); v.srcObject=null; }
+  S.frames.clear(); S.cal=[]; S.tasks=[]; S.excluded.clear(); S.calPending=null; MODEL=null; S.selTask=0;
+  recompute();
+}
+
+/* ---------- overlay ---------- */
+function draw(rec){
+  const v=$("video"), c=$("overlay"), ctx=c.getContext("2d");
+  const W=c.clientWidth, H=c.clientHeight; if(c.width!==W) c.width=W; if(c.height!==H) c.height=H;
+  ctx.clearRect(0,0,W,H);
+  if(!v.videoWidth) return;
+  const sc=Math.min(W/v.videoWidth,H/v.videoHeight), ox=(W-v.videoWidth*sc)/2, oy=(H-v.videoHeight*sc)/2;
+  const st = rec ? (rec.face ? (MODEL? classify({...rec}) : "unk") : "lost") : "unk";
+  const shown = st==="blink"?"blink":st;
+  if(rec&&rec.lm){
+    ctx.fillStyle="#7df9ff";
+    [468,473].forEach(i=>{const p=rec.lm[i]; ctx.beginPath(); ctx.arc(ox+p.x*v.videoWidth*sc,oy+p.y*v.videoHeight*sc,3.2,0,7); ctx.fill();});
+    ctx.fillStyle="rgba(255,255,255,.75)";
+    [33,133,362,263,1].forEach(i=>{const p=rec.lm[i]; ctx.fillRect(ox+p.x*v.videoWidth*sc-1.5,oy+p.y*v.videoHeight*sc-1.5,3,3);});
+  }
+  const col={road:"var(--road)",off:"var(--off)",lost:"var(--lost)",blink:"#495057",unk:"#495057"}[shown];
+  const txt={road:"EYES ON ROAD",off:"EYES OFF ROAD",lost:"FACE NOT FOUND",blink:"blink",unk:MODEL?"…":"Calibrate first"}[shown];
+  const b=$("badge"); b.style.background=col; b.textContent=txt;
+  const fps=S.fpsSamples.length>5?(S.fpsSamples.length-1)/((S.fpsSamples.at(-1)-S.fpsSamples[0])/1000):0;
+  $("hud").innerHTML=`${fmtT(currentTime())}<br>${fps?fps.toFixed(0):"–"} fps analysed${S.calPending?`<br><b style="color:#b197fc">calibrating ${S.calPending.label}…</b>`:""}`;
+  const fn=$("fpsNote");
+  if(fps && fps<20){ fn.style.display="block"; fn.textContent=`Only ${fps.toFixed(0)} frames/s are being analysed, so glance times are accurate to about ±${Math.round(1000/fps)} ms. In video mode, slow playback to 0.5× to analyse more frames.`; }
+  else fn.style.display="none";
+  const open=S.tasks.find(t=>t.t1==null);
+  const tb=$("taskBanner"); if(open){ tb.style.display="block"; tb.textContent=`Task running: ${open.name}  ·  ${((currentTime()-open.t0)/1000).toFixed(1)} s`; } else tb.style.display="none";
+  throttleTimeline();
+}
+let tlPending=false; function throttleTimeline(){ if(tlPending) return; tlPending=true; setTimeout(()=>{tlPending=false; drawTimeline(); renderResults();},250); }
+
+/* ---------- timeline ---------- */
+function drawTimeline(){
+  const c=$("timeline"), ctx=c.getContext("2d"); const W=c.clientWidth, H=c.clientHeight;
+  c.width=W*devicePixelRatio; c.height=H*devicePixelRatio; ctx.scale(devicePixelRatio,devicePixelRatio);
+  ctx.clearRect(0,0,W,H);
+  const frames=sortedFrames();
+  const tmax=Math.max(S.mode==="video"?($("video").duration||0)*1000:0, frames.length?frames.at(-1).t:0, currentTime()||0, 1000);
+  const X=t=>t/tmax*W;
+  // calibration + tasks
+  S.cal.forEach(cb=>{ ctx.fillStyle="rgba(112,72,232,.45)"; ctx.fillRect(X(cb.t0),2,Math.max(2,X(cb.t1)-X(cb.t0)),8); });
+  S.tasks.forEach((t,i)=>{ const e=t.t1??currentTime(); ctx.fillStyle=i===S.selTask?"rgba(28,99,213,.85)":"rgba(28,99,213,.4)"; ctx.fillRect(X(t.t0),12,Math.max(2,X(e)-X(t.t0)),10);
+    ctx.fillStyle="#fff"; ctx.font="600 9.5px system-ui"; if(X(e)-X(t.t0)>18) ctx.fillText(`T${i+1}`,X(t.t0)+3,20); });
+  // state strip
+  const y=26, h=H-40;
+  if(frames.length>1){
+    const lab=MODEL?labelSeries(frames):frames.map(f=>f.face?"unk":"lost");
+    for(let i=0;i<frames.length;i++){
+      const e=i+1<frames.length?frames[i+1].t:frames[i].t+33;
+      if(e-frames[i].t>500) continue; // gap: not analysed
+      ctx.fillStyle={road:"#2f9e44",off:"#e8590c",lost:"#868e96",unk:"#adb5bd"}[frames[i].face||lab[i]!=="off"?lab[i]:"lost"]||"#adb5bd";
+      if(!frames[i].face) ctx.fillStyle="#868e96";
+      ctx.fillRect(X(frames[i].t),y,Math.max(1,X(e)-X(frames[i].t))+0.5,h);
+    }
+  } else { ctx.fillStyle="#9aa3b2"; ctx.font="12px system-ui"; ctx.fillText("Analysed frames will appear here",10,y+h/2+4); }
+  // playhead
+  const ph=currentTime(); ctx.fillStyle="#16181d"; ctx.fillRect(X(ph)-1,0,2,H);
+  ctx.fillStyle="#5d6472"; ctx.font="10.5px system-ui"; ctx.fillText(fmtT(0),3,H-3); const end=fmtT(tmax); ctx.fillText(end,W-ctx.measureText(end).width-3,H-3);
+  c._tmax=tmax;
+}
+$("timeline").onclick=e=>{
+  const c=$("timeline"); const r=c.getBoundingClientRect(); const t=(e.clientX-r.left)/r.width*(c._tmax||1);
+  const hit=S.tasks.findIndex(tk=>t>=tk.t0&&t<=(tk.t1??currentTime())); if(hit>=0){S.selTask=hit;}
+  if(S.mode==="video") $("video").currentTime=t/1000;
+  recompute();
+};
+window.addEventListener("resize",()=>drawTimeline());
+
+/* ---------- calibration ---------- */
+function startCal(label){
+  if(!S.mode){ setStatus("Load a video or start the camera first","err"); return; }
+  S.calPending={label,t0:currentTime()};
+  if(S.mode==="video"&&$("video").paused) togglePlay();
+}
+$("calRoad").onclick=()=>startCal("road");
+$("calScreen").onclick=()=>startCal("screen");
+$("calWheel").onclick=()=>startCal("wheel");
+$("calClear").onclick=()=>{S.cal=[];recompute();};
+function renderCal(){
+  const el=$("calChips"); el.innerHTML="";
+  const c=MODEL?MODEL.counts:{};
+  [["road","Road"],["screen","Screen"],["wheel","Wheel/other"]].forEach(([k,n])=>{
+    const has=S.cal.some(x=>x.label===k); const span=document.createElement("span");
+    span.className="chip "+(has&&c[k]?"good":(k==="road"?"bad":""));
+    span.textContent=has? `${n}: ${c[k]||0} frames` : `${n}: not set`; el.appendChild(span);
+  });
+  if(MODEL&&MODEL.offs.length){
+    const sep=Math.min(...MODEL.offs.map(o=>nd(o.st.m,MODEL.road.m)));
+    const s=document.createElement("span"); s.className="chip "+(sep>4?"good":"bad");
+    s.textContent=`Road ↔ off-road separation ${sep.toFixed(1)} ${sep>4?"(good)":"(weak: move phone closer / re-calibrate)"}`; el.appendChild(s);
+  }
+}
+
+/* ---------- tasks ---------- */
+function taskNames(){ return $("taskList").value.split("\n").map(s=>s.trim()).filter(Boolean) }
+function startTask(){
+  if(!S.mode){ setStatus("Load a video or start the camera first","err"); return; }
+  const open=S.tasks.find(t=>t.t1==null); const now=currentTime();
+  if(open) open.t1=now;
+  const names=taskNames(); const name=names[S.tasks.length]||`Task ${S.tasks.length+1}`;
+  S.tasks.push({name,t0:now,t1:null}); S.tasks.sort((a,b)=>a.t0-b.t0); S.selTask=S.tasks.findIndex(t=>t.t1==null);
+  recompute();
+}
+function endTask(){ const open=S.tasks.find(t=>t.t1==null); if(open){open.t1=currentTime(); recompute();} }
+$("startTask").onclick=startTask; $("endTask").onclick=endTask;
+$("undoTask").onclick=()=>{ S.tasks.pop(); S.selTask=Math.max(0,S.tasks.length-1); recompute(); };
+document.addEventListener("keydown",e=>{
+  if(["INPUT","TEXTAREA","SELECT"].includes(document.activeElement.tagName)) return;
+  const k=e.key.toLowerCase();
+  if(k==="s"){startTask();e.preventDefault();}
+  else if(k==="e"){endTask();e.preventDefault();}
+  else if(k==="1")startCal("road"); else if(k==="2")startCal("screen"); else if(k==="3")startCal("wheel");
+  else if(k===" "){togglePlay();e.preventDefault();}
+});
+
+/* ---------- results ---------- */
+let LAST=[];
+function recompute(){ buildModel(); renderCal(); renderResults(); drawTimeline(); }
+function pf(ok){ return `<span class="pf ${ok?"p":"f"}">${ok?"PASS":"FAIL"}</span>` }
+function renderResults(){
+  const tb=$("resTable").querySelector("tbody"); tb.innerHTML="";
+  if(!MODEL){ tb.innerHTML=`<tr><td colspan="8" style="color:var(--muted)">Calibrate the road view first (step 3). Results then update live.</td></tr>`; LAST=[]; renderGlances(); return; }
+  if(!S.tasks.length){ tb.innerHTML=`<tr><td colspan="8" style="color:var(--muted)">No tasks marked yet. Press <kbd>S</kbd> to start the first task.</td></tr>`; LAST=[]; renderGlances(); return; }
+  LAST=S.tasks.map((t,i)=>taskMetrics(t,i));
+  LAST.forEach((m,i)=>{
+    const tr=document.createElement("tr"); if(i===S.selTask) tr.className="cur"; tr.style.cursor="pointer";
+    tr.onclick=()=>{S.selTask=i; if(S.mode==="video") $("video").currentTime=S.tasks[i].t0/1000; renderResults(); drawTimeline();};
+    tr.innerHTML=`<td>${i+1}. ${esc(m.name)}${m.open?' <span class="pf na">running</span>':""}</td>
+      <td class="num">${m.time.toFixed(1)}</td><td class="num">${m.n}</td>
+      <td class="num ${m.c1?"":"bad"}">${m.mean.toFixed(2)}</td>
+      <td class="num ${m.c2?"":"bad"}">${m.long} (${Math.round(m.longPct*100)}%)</td>
+      <td class="num">${m.max.toFixed(2)}</td>
+      <td class="num ${m.c3?"":"bad"}">${m.teort.toFixed(1)}</td>
+      <td>${m.open?'<span class="pf na">…</span>':pf(m.pass)}</td>`;
+    tb.appendChild(tr);
+  });
+  renderGlances();
+}
+function renderGlances(){
+  const tb=$("gTable").querySelector("tbody"); tb.innerHTML="";
+  const m=LAST[S.selTask]; if(!m){ tb.innerHTML='<tr><td colspan="4" style="color:var(--muted)">Select a task row.</td></tr>'; return; }
+  m.glances.forEach((g,j)=>{
+    const key=`${S.selTask}:${Math.round(g.s)}`; const tr=document.createElement("tr");
+    tr.innerHTML=`<td>${j+1}</td><td class="num">${((g.s-S.tasks[S.selTask].t0)/1000).toFixed(2)}</td><td class="num ${g.d>2000?"bad":""}">${(g.d/1000).toFixed(2)}</td><td><input type="checkbox" ${S.excluded.has(key)?"":"checked"}></td>`;
+    tr.querySelector("input").onchange=e=>{ e.target.checked?S.excluded.delete(key):S.excluded.add(key); renderResults(); };
+    tr.querySelector("td").style.cursor="pointer"; tr.querySelector("td").onclick=()=>{ if(S.mode==="video") $("video").currentTime=g.s/1000; };
+    tb.appendChild(tr);
+  });
+  if(!m.glances.length) tb.innerHTML='<tr><td colspan="4" style="color:var(--muted)">No off-road glances in this task.</td></tr>';
+}
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+
+/* ---------- sessions (saved in this browser + JSON export for the team) ---------- */
+const KEY="glanceChecker.sessions.v1";
+function loadSessions(){ try{ return JSON.parse(localStorage.getItem(KEY)||"[]"); }catch(e){ return []; } }
+function storeSessions(a){ try{ localStorage.setItem(KEY,JSON.stringify(a)); }catch(e){ setStatus("Could not save in this browser: export JSON instead","err"); } }
+function settings(){ return {roadZone:+$("rz").value,minGlanceMs:+$("minG").value,bridgeMs:+$("bridge").value,lostAs:$("lostAs").value} }
+$("saveSession").onclick=()=>{
+  if(!LAST.length){ setStatus("Nothing to save yet","err"); return; }
+  const pid=$("pid").value.trim()||"P?", cond=$("cond").value.trim()||"—";
+  const rec={pid,cond,saved:new Date().toISOString(),settings:settings(),
+    tasks:LAST.filter(m=>!m.open).map(m=>({name:m.name,time:m.time,n:m.n,mean:m.mean,long:m.long,max:m.max,teort:m.teort,c1:m.c1,c2:m.c2,c3:m.c3,pass:m.pass,
+      glances:m.glances.map(g=>({s:+(g.s/1000).toFixed(3),d:+(g.d/1000).toFixed(3)}))}))};
+  const all=loadSessions().filter(s=>!(s.pid===pid&&s.cond===cond)); all.push(rec); storeSessions(all);
+  setStatus(`Saved ${pid} · ${cond}`,"ok"); renderAll();
+};
+function renderAll(){
+  const all=loadSessions(); const agg={};
+  all.forEach(s=>s.tasks.forEach(t=>{ const k=t.name+"\u0000"+s.cond; (agg[k]=agg[k]||{name:t.name,cond:s.cond,p:0,n:0}); agg[k].n++; if(t.pass) agg[k].p++; }));
+  const tb=$("allTable").querySelector("tbody"); tb.innerHTML="";
+  Object.values(agg).sort((a,b)=>a.name.localeCompare(b.name)||a.cond.localeCompare(b.cond)).forEach(a=>{
+    const rate=a.p/a.n; const tr=document.createElement("tr");
+    tr.innerHTML=`<td>${esc(a.name)}</td><td>${esc(a.cond)}</td><td class="num">${a.p} of ${a.n}</td><td class="num">${Math.round(rate*100)}%</td><td>${pf(rate>=0.85)}</td>`; tb.appendChild(tr);
+  });
+  if(!all.length) tb.innerHTML='<tr><td colspan="5" style="color:var(--muted)">Save participants to see the pass rate per task.</td></tr>';
+  const pids=new Set(all.map(s=>s.pid)); $("sessCount").textContent=`${all.length} saved session(s), ${pids.size} participant(s). NHTSA used 24 drivers; with 6, report "x of 6" and treat the 85% line as indicative.`;
+  const st=$("sessTable").querySelector("tbody"); st.innerHTML="";
+  all.forEach((s,i)=>{ const tr=document.createElement("tr"); tr.innerHTML=`<td>${esc(s.pid)}</td><td>${esc(s.cond)}</td><td>${new Date(s.saved).toLocaleString()}</td><td><button style="padding:2px 8px">Delete</button></td>`;
+    tr.querySelector("button").onclick=()=>{ const a=loadSessions(); a.splice(i,1); storeSessions(a); renderAll(); }; st.appendChild(tr); });
+}
+renderAll();
+document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{
+  document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on",x===b));
+  ["tasksTab","allTab"].forEach(id=>$(id).style.display=id===b.dataset.tab?"block":"none"); if(b.dataset.tab==="allTab") renderAll(); });
+
+/* ---------- export ---------- */
+function download(name,text,type){ const a=document.createElement("a"); a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name; document.body.appendChild(a); a.click(); a.remove(); }
+function csvCell(v){ v=String(v); return /[",\n]/.test(v)?`"${v.replace(/"/g,'""')}"`:v }
+function participantCSV(){
+  const pid=$("pid").value||"P?", cond=$("cond").value||"";
+  const L=[["participant","condition","task","task_time_s","glances","mean_glance_s","glances_over_2s","pct_over_2s","longest_s","teort_s","mean_lt_2s","long_le_15pct","teort_le_12s","nhtsa_pass"].join(",")];
+  LAST.filter(m=>!m.open).forEach(m=>L.push([pid,cond,m.name,m.time.toFixed(2),m.n,m.mean.toFixed(3),m.long,(m.longPct*100).toFixed(1),m.max.toFixed(3),m.teort.toFixed(2),m.c1,m.c2,m.c3,m.pass].map(csvCell).join(",")));
+  L.push(""); L.push("participant,condition,task,glance_no,start_s_from_task,duration_s");
+  LAST.filter(m=>!m.open).forEach((m,i)=>m.glances.forEach((g,j)=>L.push([pid,cond,m.name,j+1,((g.s-S.tasks[i].t0)/1000).toFixed(3),(g.d/1000).toFixed(3)].map(csvCell).join(","))));
+  L.push(""); L.push("settings,"+Object.entries(settings()).map(([k,v])=>`${k}=${v}`).join(" "));
+  return L.join("\n");
+}
+$("csvBtn").onclick=()=>{ if(!LAST.length) return; download(`glances_${$("pid").value||"P"}_${$("cond").value||""}.csv`,participantCSV(),"text/csv"); };
+$("copyBtn").onclick=async()=>{ try{ await navigator.clipboard.writeText(participantCSV().replace(/,/g,"\t")); setStatus("Copied: paste into Excel/Sheets","ok"); }catch(e){ setStatus("Copy blocked by the browser: use Download CSV","err"); } };
+$("exportJson").onclick=()=>download(`glance_sessions_${new Date().toISOString().slice(0,10)}.json`,JSON.stringify(loadSessions(),null,1),"application/json");
+$("importJson").onchange=async e=>{ const f=e.target.files[0]; if(!f)return; try{ const inc=JSON.parse(await f.text()); const all=loadSessions();
+  inc.forEach(s=>{ const i=all.findIndex(x=>x.pid===s.pid&&x.cond===s.cond); if(i>=0) all[i]=s; else all.push(s); }); storeSessions(all); renderAll(); setStatus(`Imported ${inc.length} session(s)`,"ok"); }catch(err){ setStatus("Not a Glance Checker JSON file","err"); } e.target.value=""; };
+$("allCsv").onclick=()=>{ const all=loadSessions(); const L=["participant,condition,task,task_time_s,glances,mean_glance_s,glances_over_2s,longest_s,teort_s,nhtsa_pass"];
+  all.forEach(s=>s.tasks.forEach(t=>L.push([s.pid,s.cond,t.name,t.time.toFixed(2),t.n,t.mean.toFixed(3),t.long,t.max.toFixed(3),t.teort.toFixed(2),t.pass].map(csvCell).join(","))));
+  download("glance_all_participants.csv",L.join("\n"),"text/csv"); };
+$("clearAll").onclick=()=>{ const b=$("clearAll"); if(b.dataset.armed){ storeSessions([]); renderAll(); b.textContent="Clear saved"; delete b.dataset.armed; } else { b.dataset.armed=1; b.textContent="Click again to clear all"; setTimeout(()=>{b.textContent="Clear saved"; delete b.dataset.armed;},3000);} };
+
+["rz","minG","bridge","lostAs"].forEach(id=>$(id).addEventListener("input",()=>{ $("rzV").textContent=(+$("rz").value).toFixed(1); $("minGV").textContent=$("minG").value; $("bridgeV").textContent=$("bridge").value; recompute(); }));
+recompute();
+</script>
+</body>
+</html>
