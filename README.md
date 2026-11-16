@@ -15,6 +15,10 @@ A browser tool that measures driver eye glances from a phone video and checks th
 
 Google's MediaPipe Face Landmarker runs in the browser and tracks the head and irises in every frame. A 2-second calibration per participant (looking at the road, then at the screen) teaches the tool what "eyes on road" looks like for that person. Each frame is then labelled on-road or off-road, and runs of off-road frames become glances. Video never leaves the laptop.
 
+## Interface
+
+A four-step guide in the header (Video → Calibrate → Mark tasks → Review & save) shows where you are. Calibration tiles show what is captured and a quality meter rates how well on-road and off-road looks are separated. The task list shows running, passed and failed tasks. Results open with summary tiles and a glance profile per task, with bars against the 2 s line. A built-in **Connect a phone** guide covers recording, Phone Link (Android + Windows 11) and webcam apps (Camo, DroidCam, Iriun).
+
 ## Use
 
 1. Download `index.html` and open it in Chrome. It needs internet the first time to load the tracker.
