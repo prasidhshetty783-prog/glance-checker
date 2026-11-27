@@ -688,16 +688,26 @@ function autoTasks(words, opts={}){
 
 const TJS="https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
 let ASR=null, ASRsize=null;
+// Model hosts, tried in order. jsDelivr refuses npm packages over 150 MB, so the 240 MB model comes from Hugging Face or unpkg.
+const ASR_HOSTS=size=>[
+  {host:"https://huggingface.co/", tpl:"{model}/resolve/{revision}/", id:`Xenova/whisper-${size}`},
+  {host:`https://unpkg.com/sts-whisper-${size}@1.0.0/models/`, tpl:"{model}/", id:`Xenova/whisper-${size}`},
+  {host:`https://cdn.jsdelivr.net/npm/sts-whisper-${size}@1.0.0/models/`, tpl:"{model}/", id:`Xenova/whisper-${size}`}];
 async function getASR(size,onProg){
   if(ASR&&ASRsize===size) return ASR;
-  const T=await import(TJS);
-  T.env.allowLocalModels=false; T.env.remoteHost=`https://cdn.jsdelivr.net/npm/sts-whisper-${size}@1.0.0/models/`; T.env.remotePathTemplate="{model}/";
-  const dev=("gpu" in navigator)&&(await navigator.gpu.requestAdapter().catch(()=>null))?"webgpu":"wasm";
-  const files={};
-  ASR=await T.pipeline("automatic-speech-recognition",`Xenova/whisper-${size}`,{device:dev,dtype:{encoder_model:dev==="webgpu"?"fp32":"q8",decoder_model_merged:"q8"},
-    progress_callback:p=>{ if(p.status==="progress"&&p.total){ files[p.file]=[p.loaded,p.total]; const v=Object.values(files); onProg(v.reduce((a,b)=>a+b[0],0)/v.reduce((a,b)=>a+b[1],0)); } }})
-    .catch(async e=>{ if(dev==="webgpu") return T.pipeline("automatic-speech-recognition",`Xenova/whisper-${size}`,{device:"wasm",dtype:{encoder_model:"q8",decoder_model_merged:"q8"}}); throw e; });
-  ASRsize=size; return ASR;
+  const T=await import(TJS); T.env.allowLocalModels=false;
+  const gpu=("gpu" in navigator)&&!!(await navigator.gpu.requestAdapter().catch(()=>null));
+  const files={}; const progress_callback=p=>{ if(p.status==="progress"&&p.total){ files[p.file]=[p.loaded,p.total]; const v=Object.values(files); onProg(v.reduce((a,b)=>a+b[0],0)/v.reduce((a,b)=>a+b[1],0)); } };
+  let lastErr;
+  for(const H of ASR_HOSTS(size)){
+    T.env.remoteHost=H.host; T.env.remotePathTemplate=H.tpl;
+    for(const dev of gpu?["webgpu","wasm"]:["wasm"]){
+      try{ ASR=await T.pipeline("automatic-speech-recognition",H.id,{device:dev,dtype:{encoder_model:dev==="webgpu"?"fp32":"q8",decoder_model_merged:"q8"},progress_callback});
+        ASRsize=size; return ASR; }
+      catch(e){ lastErr=e; console.warn("ASR load failed",H.host,dev,e); if(/forbidden|404|not found|fetch|network|cors/i.test(e.message)) break; }
+    }
+  }
+  throw lastErr;
 }
 async function decodeAudio16k(file){
   const buf=await file.arrayBuffer(); const ac=new AudioContext(); const a=await ac.decodeAudioData(buf); ac.close();
