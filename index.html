@@ -178,6 +178,14 @@
   .tlist li.done .ic{border:none;background:var(--ink2);color:#fff}
   .tlist li .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   .tlist li .dur{font:12px var(--mono);color:var(--muted)}
+  .tlist li.sel{outline:1.5px solid var(--accent);outline-offset:-1.5px}
+  .tlist li .why{display:block;font:11px system-ui;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .autobox{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:4px 0 10px;background:#fafbfc}
+  .autobox .ab-title{display:block;font-size:13px;margin-bottom:8px} .autobox .ab-row{display:flex;align-items:center;gap:8px;font-size:13px} .autobox .ab-row select{flex:1;min-width:0}
+  .autobox select{font-size:12px;padding:4px 6px;border-radius:8px;border:1px solid var(--line);background:#fff}
+  .autobox .ab-status{font-size:12px;color:var(--muted);margin-top:6px;line-height:1.4}
+  .autobox .meter{margin-top:8px}
+  .tedit{display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 4px;font-size:12px;color:var(--muted)} .tedit span{flex-basis:100%}
   .taskbtns{display:grid;grid-template-columns:1fr auto auto;gap:8px;margin-top:12px}
   textarea{width:100%;font:13px var(--mono);border:1px solid var(--line);border-radius:var(--r2);padding:10px;resize:vertical;min-height:150px;margin-top:12px}
   .note{background:var(--warnbg);color:var(--warn);border-radius:10px;padding:10px 12px;font-size:12.5px;margin-top:12px}
@@ -356,15 +364,24 @@
 
     <div class="card pad" id="c3">
       <div class="card-head"><h3><span class="num">3</span>Tasks</h3><button class="btn ghost sm" id="editTasks">Edit list</button></div>
+      <div class="autobox" id="autoBox">
+        <b class="ab-title">Auto-detect tasks from speech</b>
+        <div class="ab-row"><select id="asrModel" title="Speech model"><option value="small" selected>Accurate model · 240 MB</option><option value="base">Fast model · 80 MB</option></select><button class="btn sm" id="autoBtn">Detect tasks</button></div>
+        <div class="ab-status" id="autoStatus">Runs after the video is analysed. Finds each prompt ("First…", "Second…") and the driver's "done / yeah / yep".</div>
+        <div class="meter" id="autoMeter" style="display:none"><i id="autoBar"></i></div>
+      </div>
       <ul class="tlist" id="tlist"></ul>
-      <textarea id="taskList" spellcheck="false" style="display:none">Volume up 3 steps
-Next track
-Answer call
-Set cruise + change gap
-Temperature +2
-Defrost on
-Navigate to Home
-Play named playlist</textarea>
+      <div class="tedit" id="tedit" style="display:none">
+        <span id="teditLbl"></span>
+        <button class="btn sm" id="setStart" title="Move this task's start to the playhead">Start = playhead</button>
+        <button class="btn sm" id="setEnd" title="Move this task's end to the playhead">End = playhead</button>
+        <button class="btn ghost sm" id="delTask">Delete</button>
+      </div>
+      <textarea id="taskList" spellcheck="false" style="display:none">Turn the fan to maximum
+Raise the temperature by 2 degrees
+Turn on the rear defroster
+Set the wipers to 10
+Change the audio source to FM radio</textarea>
       <div class="taskbtns">
         <button class="btn primary" id="startTask">Start next <kbd>S</kbd></button>
         <button class="btn" id="endTask">End <kbd>E</kbd></button>
@@ -601,7 +618,7 @@ function loopLive(){ if(S.mode!=="live") return; draw(processFrame(performance.n
 document.querySelectorAll('[data-act="file"]').forEach(b=>b.onclick=()=>$("fileIn").click());
 $("fileIn").onchange=e=>{
   const f=e.target.files[0]; if(!f) return;
-  resetSession(); S.mode="video";
+  resetSession(); S.mode="video"; S.file=f;
   const v=$("video"); v.srcObject=null; v.src=URL.createObjectURL(f); v.playbackRate=+$("rate").value;
   v.onloadedmetadata=()=>{ showStage(); $("transport").style.display="flex"; updateTime(); recompute(); draw(null); analyzeVideo(); };
   if(!$("pid").value) $("pid").value=f.name.replace(/\.[^.]+$/,"").slice(0,24);
@@ -612,6 +629,127 @@ $("fileIn").onchange=e=>{
   e.target.value="";
 };
 $("playBtn").onclick=togglePlay;
+/* ---------- automatic task detection from speech ---------- */
+// words: [{w,t0,t1}] seconds. opts: {names:[task names in order], end, endWhy}
+function autoTasks(words, opts={}){
+  const ORD={first:1,"1st":1,one:1,"1":1,second:2,"2nd":2,two:2,"2":2,third:3,"3rd":3,three:3,"3":3,fourth:4,forth:4,"4th":4,four:4,"4":4,
+    fifth:5,"5th":5,five:5,"5":5,sixth:6,"6th":6,six:6,"6":6,seventh:7,"7th":7,seven:7,"7":7,eighth:8,"8th":8,eight:8,"8":8,ninth:9,"9th":9,nine:9,"9":9,tenth:10,"10th":10,ten:10,"10":10};
+  const DONE=new Set(["done","dun","don","yes","yeah","yea","yep","yup","yap","yeap","ya","finished","completed"]);
+  const STOP=new Set(["the","a","an","to","by","of","on","in","and","is","are","please","your","it","at","for","from","up","down"]);
+  const clean=s=>s.toLowerCase().replace(/[^a-z0-9]/g,"");
+  const W=words.map(x=>({...x,t1:Math.min(x.t1??x.t0,x.t0+0.7),c:clean(x.w)})).filter(x=>x.c).sort((a,b)=>a.t0-b.t0);
+  const U=[]; for(const x of W){ const p=U.at(-1); if(p&&(x.t0<p.t1-0.05||(p.c===x.c&&x.t0-p.t0<0.6))) continue; U.push(x); }
+  // phrase that follows word i (instruction text): stops at a pause, a done-word, or a new ordinal that starts a sentence
+  const phraseEnd=i=>{ let j=i; while(j+1<U.length && U[j+1].t0-U[j].t1<(j===i?1.8:0.8) && !DONE.has(U[j+1].c) && !(ORD[U[j+1].c]!==undefined && /[.,!?]$/.test(U[j].w.trim()))) j++; return j; };
+  // A) numbered prompts: "First…", "Second…", "3. …"
+  const cands=[];
+  U.forEach((x,i)=>{
+    const k=ORD[x.c]; if(k===undefined) return;
+    const prev=U[i-1], gap=prev?x.t0-prev.t1:9, endsSent=prev?/[.?!,]$/.test(prev.w.trim()):true;
+    const nx=U[i+1]?.c;
+    if(["degrees","degree","steps","step","times","percent","minutes","seconds","notches","levels","of"].includes(nx)) return;
+    if(nx==="you"||nx==="we"||nx==="i") return;            // "first you have to…" = intro talk
+    if(!(gap>0.35||endsSent)) return;
+    const j=phraseEnd(i), content=U.slice(i+1,j+1).filter(y=>!STOP.has(y.c)&&ORD[y.c]===undefined);
+    if(content.length<1) return;                             // a bare number with no instruction after it
+    cands.push({k,i,j,t0:x.t0,src:"number"});
+  });
+  // B) named prompts: match the team's task list text in the transcript
+  const names=(opts.names||[]).map(n=>n.toLowerCase().split(/\s+/).map(clean).filter(w=>w&&!STOP.has(w)));
+  const near=(a,b)=>a===b||(a.length>3&&b.length>3&&(a.startsWith(b.slice(0,4))||b.startsWith(a.slice(0,4))));
+  const named=names.map((nw,k)=>{ if(!nw.length) return null; let best=null;
+    for(let i=0;i<U.length;i++){ const win=U.slice(i,i+8).filter(y=>y.t0-U[i].t0<4);
+      const hit=nw.filter(w=>win.some(y=>near(y.c,w))).length/nw.length;
+      if(near(U[i].c,nw[0])||nw.some(w=>near(U[i].c,w))){ if(hit>=0.5&&(!best||hit>best.hit||(hit===best.hit))) best={hit,i,t0:U[i].t0}; } }
+    return best?{k:k+1,...best}:null; });
+  // choose one anchor per task number, increasing in time; numbered mention wins, name match fills gaps
+  const maxK=Math.max(0,names.length,...cands.map(c=>c.k));
+  const chain=[]; let limit=Infinity;
+  for(let k=maxK;k>=1;k--){
+    let c=cands.filter(c=>c.k===k&&c.t0<limit).at(-1);
+    const nm=named[k-1];
+    if(nm&&nm.t0<limit){ // name match close after a number = same prompt; otherwise trust the name
+      if(!c||Math.abs(nm.t0-c.t0)>6){ let s=nm.i; if(s>0&&ORD[U[s-1].c]!==undefined&&nm.t0-U[s-1].t0<2.5) s--; c={k,i:s,t0:U[s].t0,src:"name"}; } }
+    if(c){ chain.unshift(c); limit=c.t0; }
+  }
+  const prompts=chain.map(c=>{ const j=phraseEnd(c.i), txt=U.slice(c.src==="name"&&ORD[U[c.i].c]===undefined?c.i:c.i+1,j+1).map(x=>x.w.trim()).join(" ").replace(/^(is|are)\s+/i,"");
+    return {k:c.k,t0:c.t0,t1:U[j].t1,text:txt,src:c.src}; });
+  const tasks=prompts.map((p,n)=>{
+    const next=prompts[n+1], lim=next?next.t0:(opts.end??Infinity);
+    const d=U.find(x=>DONE.has(x.c)&&x.t0>p.t1+0.3&&x.t0<lim);
+    let t1,why;
+    if(d){t1=d.t0;why=`said "${d.w.trim().replace(/[.,!?]/g,"")}"`;} else if(next){t1=next.t0;why="next prompt";} else {t1=opts.end??p.t1+10;why=opts.endWhy||"end of session";}
+    const nm=named[p.k-1]&&opts.names[p.k-1];
+    return {name:nm||p.text||`Task ${p.k}`,heard:p.text,n:p.k,t0:p.t1,t1,endWhy:why};
+  });
+  return {tasks,prompts};
+}
+
+
+const TJS="https://cdn.jsdelivr.net/npm/@huggingface/transformers@4.3.2/dist/transformers.min.js";
+let ASR=null, ASRsize=null;
+async function getASR(size,onProg){
+  if(ASR&&ASRsize===size) return ASR;
+  const T=await import(TJS);
+  T.env.allowLocalModels=false; T.env.remoteHost=`https://cdn.jsdelivr.net/npm/sts-whisper-${size}@1.0.0/models/`; T.env.remotePathTemplate="{model}/";
+  const dev=("gpu" in navigator)&&(await navigator.gpu.requestAdapter().catch(()=>null))?"webgpu":"wasm";
+  const files={};
+  ASR=await T.pipeline("automatic-speech-recognition",`Xenova/whisper-${size}`,{device:dev,dtype:{encoder_model:dev==="webgpu"?"fp32":"q8",decoder_model_merged:"q8"},
+    progress_callback:p=>{ if(p.status==="progress"&&p.total){ files[p.file]=[p.loaded,p.total]; const v=Object.values(files); onProg(v.reduce((a,b)=>a+b[0],0)/v.reduce((a,b)=>a+b[1],0)); } }})
+    .catch(async e=>{ if(dev==="webgpu") return T.pipeline("automatic-speech-recognition",`Xenova/whisper-${size}`,{device:"wasm",dtype:{encoder_model:"q8",decoder_model_merged:"q8"}}); throw e; });
+  ASRsize=size; return ASR;
+}
+async function decodeAudio16k(file){
+  const buf=await file.arrayBuffer(); const ac=new AudioContext(); const a=await ac.decodeAudioData(buf); ac.close();
+  const off=new OfflineAudioContext(1,Math.ceil(a.duration*16000),16000); const src=off.createBufferSource(); src.buffer=a; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0);
+}
+// End of the last task when the driver didn't say done: the moment the face "goes all over the place".
+// Rule: first 2-second window where the face is lost (head turned far away / moving) in at least 40% of frames.
+function chaosAfter(tStart){
+  const fr=sortedFrames().filter(f=>f.t>=tStart); if(fr.length<10) return null;
+  for(let i=0;i<fr.length;i++){ let n=0,l=0; for(let j=i;j<fr.length&&fr[j].t<fr[i].t+2000;j++){ n++; if(!fr[j].face) l++; }
+    if(n>=10&&l/n>=0.4&&!fr[i].face) return fr[i].t; }
+  return null;
+}
+function autoStatus(txt,p){ $("autoStatus").textContent=txt; $("autoMeter").style.display=p==null?"none":"block"; if(p!=null) $("autoBar").style.width=Math.round(p*100)+"%"; }
+async function autoDetectTasks(force){
+  if(S.mode!=="video"||!S.file){ toast("Load a video first"); return; }
+  if(S.tasks.length&&!force&&!S.tasks.every(t=>t.auto)) { autoStatus("You already marked tasks by hand. Press Detect tasks to replace them."); return; }
+  $("autoBtn").disabled=true;
+  try{
+    autoStatus("Reading the audio…",0.02);
+    const pcm=await decodeAudio16k(S.file);
+    const size=$("asrModel").value;
+    autoStatus(`Loading the speech model (first time only, ${size==="small"?"240":"80"} MB)…`,0.05);
+    const asr=await getASR(size,p=>autoStatus(`Downloading speech model… ${Math.round(p*100)}%`,0.05+p*0.25));
+    autoStatus("Listening to the recording… (about 1–3 min)",0.35);
+    const tick=setInterval(()=>{ const w=parseFloat($("autoBar").style.width)/100||0.35; $("autoBar").style.width=Math.min(95,w*100+1)+"%"; },1500);
+    const out=await asr(pcm,{language:"english",task:"transcribe",return_timestamps:"word",chunk_length_s:30,stride_length_s:5});
+    clearInterval(tick);
+    const words=(out.chunks||[]).map(c=>({w:c.text,t0:c.timestamp[0],t1:c.timestamp[1]??c.timestamp[0]})).filter(w=>w.t0!=null);
+    S.transcript=words;
+    const durS=$("video").duration;
+    const r=autoTasks(words,{end:durS,endWhy:"end of video",names:taskNames()});
+    if(!r.tasks.length){ autoStatus("No numbered prompts found (\"First…\", \"Second…\"). Mark tasks with S / E instead.",null); return; }
+    const L=taskNames(), useL=L.length===r.tasks.length;
+    S.tasks=r.tasks.map((t,i)=>({name:useL?L[i]:t.name.replace(/[.,]$/,""),heard:t.heard,t0:Math.round(t.t0*1000),t1:Math.round(Math.min(t.t1,durS)*1000),auto:true,endWhy:t.endWhy}));
+    S.excluded.clear(); buildModel();
+    const last=S.tasks.at(-1);
+    if(last.endWhy==="end of video"){ const c=chaosAfter(last.t0+1500); if(c&&c>last.t0+1000){ last.t1=c; last.endWhy="driver looked away (task over)"; } }
+    
+    S.selTask=0; recompute();
+    const said=S.tasks.filter(t=>t.endWhy.startsWith("said")).length;
+    autoStatus(`Found ${S.tasks.length} tasks. ${said} ended by the driver's "done/yeah"; the rest end at the next prompt. Check each one: click it, then fix with Start/End = playhead.`,null);
+    toast(`${S.tasks.length} tasks detected`);
+  }catch(e){ console.error(e); autoStatus("Speech detection failed: "+e.message+". Mark tasks with S / E instead.",null); }
+  finally{ $("autoBtn").disabled=false; }
+}
+$("autoBtn").onclick=()=>autoDetectTasks(true);
+$("setStart").onclick=()=>{ const t=S.tasks[S.selTask]; if(!t) return; const now=currentTime(); if(t.t1!=null&&now>=t.t1-300){ toast("Start must be before the end"); return; } t.t0=now; t.endWhy=(t.endWhy||"")+(t.auto?" · start fixed":""); recompute(); };
+$("setEnd").onclick=()=>{ const t=S.tasks[S.selTask]; if(!t) return; const now=currentTime(); if(now<=t.t0+300){ toast("End must be after the start"); return; } t.t1=now; t.endWhy="end set by hand"; recompute(); };
+$("delTask").onclick=()=>{ if(!S.tasks[S.selTask]) return; S.tasks.splice(S.selTask,1); S.selTask=Math.max(0,S.selTask-1); recompute(); };
+
 /* Whole-video pass: step through EVERY frame (not just what plays in real time) */
 function nearestRec(tMs){ let best=null,bd=1e9; for(let k=Math.round(tMs)-40;k<=Math.round(tMs)+40;k++){ const f=S.frames.get(k); if(f&&Math.abs(k-tMs)<bd){bd=Math.abs(k-tMs);best=f;} } return best; }
 async function analyzeVideo(){
@@ -626,7 +764,8 @@ async function analyzeVideo(){
     if(i%15===0){ draw(rec); setStatus(`Analysing every frame… ${Math.round(i/n*100)}%`); $("anaBar")&&($("anaBar").style.width=(i/n*100)+"%"); }
   }
   await seek(keepT); S.analyzing=false; S.analyzed=true; S.fpsSamples=[];
-  setStatus(`Analysed ${S.frames.size} frames`,"ok"); toast("Whole video analysed. Now mark tasks with S / E while you play it."); recompute(); draw(nearestRec(keepT*1000));
+  setStatus(`Analysed ${S.frames.size} frames`,"ok"); recompute(); draw(nearestRec(keepT*1000));
+  if(!S.tasks.length) autoDetectTasks(false); else toast("Whole video analysed");
 }
 function togglePlay(){ const v=$("video"); if(S.mode!=="video")return; if(v.paused){v.playbackRate=+$("rate").value; v.play();} else v.pause(); }
 const PLAY='<path d="M7 4v16l13-8z"/>', PAUSE='<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>';
@@ -647,7 +786,7 @@ function resetSession(){
 }
 
 /* ---------- overlay ---------- */
-const STATE={road:["On road","var(--road)"],off:["Off road","var(--off)"],lost:["No face","var(--lost)"],blink:["Blink","#495057"],unk:["Calibrate first","#495057"]};
+const STATE={road:["On road","var(--road)"],off:["Off road","var(--off)"],lost:["No face","var(--lost)"],blink:["Blink","#495057"],unk:["Analysing…","#495057"]};
 function draw(rec){
   const v=$("video"), c=$("overlay"), ctx=c.getContext("2d");
   const W=c.clientWidth, H=c.clientHeight; if(c.width!==W) c.width=W; if(c.height!==H) c.height=H;
@@ -660,7 +799,7 @@ function draw(rec){
     ctx.fillStyle="#7df9ff"; [468,473].forEach(i=>{ctx.beginPath(); ctx.arc(...pt(i),3.4,0,7); ctx.fill();});
   }
   const st = rec ? (rec.face ? (MODEL? classify(rec) : "unk") : "lost") : "unk";
-  const [txt,col]=STATE[st]; const b=$("badge"); b.style.background=col; b.textContent=rec?txt:(MODEL?"Paused":"Calibrate first"); if(!rec) b.style.background="#3a3f48";
+  const [txt,col]=STATE[st]; const b=$("badge"); b.style.background=col; b.textContent=rec?txt:(MODEL?"Paused":"Analysing…"); if(!rec) b.style.background="#3a3f48";
   const fps=S.fpsSamples.length>5?(S.fpsSamples.length-1)/((S.fpsSamples.at(-1)-S.fpsSamples[0])/1000):0;
   $("hud").innerHTML=`${fmtT(currentTime())}<br>${fps?fps.toFixed(0)+" fps":"– fps"}`;
   const fn=$("fpsNote");
@@ -762,13 +901,17 @@ function renderTaskList(){
     if(t&&t.t1==null){ cls="run"; ic="●"; right=`<span class="dur">${((currentTime()-t.t0)/1000).toFixed(1)} s</span>`; }
     else if(t){ cls="done"; ic="✓"; right=m?`<span class="pf ${m.pass?"p":"f"}">${m.pass?"PASS":"FAIL"}</span>`:`<span class="dur">${((t.t1-t.t0)/1000).toFixed(1)} s</span>`; }
     else if(i===S.tasks.length && !S.tasks.some(x=>x.t1==null)) cls="next";
-    li.className=cls; li.innerHTML=`<span class="ic">${ic}</span><span class="nm">${esc(t?t.name:names[i])}</span>${right}`;
-    if(t) li.onclick=()=>{ S.selTask=i; if(S.mode==="video") $("video").currentTime=t.t0/1000; renderResults(); drawTimeline(); };
+    if(t&&i===S.selTask) cls+=" sel";
+    const why=t&&t.auto?`<span class="why">${fmtT(t.t0)}–${t.t1!=null?fmtT(t.t1):"…"} · ${esc(t.endWhy||"")}</span>`:(t&&t.t1!=null?`<span class="why">${fmtT(t.t0)}–${fmtT(t.t1)}</span>`:"");
+    li.className=cls; li.innerHTML=`<span class="ic">${ic}</span><span class="nm">${esc(t?t.name:names[i])}${why}</span>${right}`;
+    if(t) li.onclick=()=>{ S.selTask=i; renderTaskList(); if(S.mode==="video") $("video").currentTime=t.t0/1000; renderResults(); drawTimeline(); };
     ul.appendChild(li);
   }
   const running=S.tasks.some(t=>t.t1==null);
   $("startTask").innerHTML=(running?"End &amp; start next":"Start next")+" <kbd>S</kbd>";
   $("endTask").disabled=!running; $("undoTask").disabled=!S.tasks.length;
+  const st=S.tasks[S.selTask]; $("tedit").style.display=(st&&S.mode==="video")?"flex":"none";
+  if(st) $("teditLbl").textContent=`Fix task ${S.selTask+1}: move the playhead, then`;
 }
 document.addEventListener("keydown",e=>{
   if(["INPUT","TEXTAREA","SELECT"].includes(document.activeElement.tagName)) return;
