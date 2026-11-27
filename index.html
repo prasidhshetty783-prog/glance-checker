@@ -441,7 +441,7 @@ async function loadTracker(){
   for (const u of MP_URLS){ try { lib = await import(`${u}/vision_bundle.mjs`); base=u; break; } catch(e){} }
   if(!lib) throw new Error("offline: connect to the internet and reload");
   const files = await lib.FilesetResolver.forVisionTasks(`${base}/wasm`);
-  const opts = d=>({ baseOptions:{ modelAssetPath: MODEL_URL, delegate:d }, runningMode:"VIDEO", numFaces:1 });
+  const opts = d=>({ baseOptions:{ modelAssetPath: MODEL_URL, delegate:d }, runningMode:"VIDEO", numFaces:2, outputFaceBlendshapes:true, outputFacialTransformationMatrixes:true, minFaceDetectionConfidence:0.3, minFacePresenceConfidence:0.3, minTrackingConfidence:0.3 });
   try { S.landmarker = await lib.FaceLandmarker.createFromOptions(files, opts("GPU")); }
   catch(e){ S.landmarker = await lib.FaceLandmarker.createFromOptions(files, opts("CPU")); }
 }
@@ -451,20 +451,20 @@ function toast(msg){ const t=$("toast"); t.textContent=msg; t.classList.add("sho
 
 /* ---------- features from landmarks ---------- */
 function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
-function features(lm){
-  const P=i=>lm[i];
-  const faceW=dist(P(234),P(454))||1e-6, faceH=dist(P(10),P(152))||1e-6;
-  const midX=(P(234).x+P(454).x)/2, midY=(P(10).y+P(152).y)/2;
-  const hx=(P(1).x-midX)/faceW, hy=(P(1).y-midY)/faceH;
-  const eye=(o,i,up,lo,iris)=>{
-    const a=P(o), b=P(i), c=P(iris), vx=b.x-a.x, vy=b.y-a.y, w=Math.hypot(vx,vy)||1e-6;
-    const mx=(a.x+b.x)/2, my=(a.y+b.y)/2;
-    const along=((c.x-mx)*vx+(c.y-my)*vy)/(w*w);
-    const vert=(c.y-(P(up).y+P(lo).y)/2)/w;
-    return [along,vert,Math.abs(P(lo).y-P(up).y)/w];
-  };
-  const r=eye(33,133,159,145,468), l=eye(362,263,386,374,473);
-  return { f:[hx,hy,(r[0]+l[0])/2,(r[1]+l[1])/2], open:(r[2]+l[2])/2 };
+function features(lm, bs, mat){
+  // Head pose (degrees) from the facial transformation matrix (column-major 4x4)
+  let pitch=0, yaw=0;
+  if(mat && mat.data && mat.data.length>=16){ const M=(r,c)=>mat.data[c*4+r];
+    yaw=Math.atan2(M(0,2),M(2,2))*180/Math.PI; pitch=Math.asin(Math.max(-1,Math.min(1,-M(1,2))))*180/Math.PI; }
+  else { const P=i=>lm[i], fw=dist(P(234),P(454))||1e-6, fh=dist(P(10),P(152))||1e-6;
+    yaw=(P(1).x-(P(234).x+P(454).x)/2)/fw*90; pitch=(P(1).y-(P(10).y+P(152).y)/2)/fh*90; }
+  // Eye direction from blendshapes
+  const B={}; (bs||[]).forEach(c=>B[c.categoryName]=c.score);
+  const g=k=>B[k]||0;
+  const eyeV=(g("eyeLookDownLeft")+g("eyeLookDownRight")-g("eyeLookUpLeft")-g("eyeLookUpRight"))/2;
+  const eyeH=(g("eyeLookInLeft")-g("eyeLookOutLeft")-g("eyeLookInRight")+g("eyeLookOutRight"))/2;
+  const blink=(g("eyeBlinkLeft")+g("eyeBlinkRight"))/2;
+  return { f:[pitch,yaw,eyeV,eyeH], open:1-blink };
 }
 
 /* ---------- per-frame processing ---------- */
@@ -474,7 +474,9 @@ function processFrame(tMs){
   let res; try{ res=S.landmarker.detectForVideo(v, ts); }catch(e){ return null; }
   const key=Math.round(tMs);
   let rec;
-  if(res.faceLandmarks && res.faceLandmarks.length){ const lm=res.faceLandmarks[0], ft=features(lm); rec={t:key,f:ft.f,open:ft.open,face:true,lm}; }
+  if(res.faceLandmarks && res.faceLandmarks.length){
+    let bi=0,bw=-1; res.faceLandmarks.forEach((L,i)=>{ const w=Math.abs(L[454].x-L[234].x); if(w>bw){bw=w;bi=i;} });
+    const lm=res.faceLandmarks[bi], ft=features(lm,res.faceBlendshapes?.[bi]?.categories,res.facialTransformationMatrixes?.[bi]); rec={t:key,f:ft.f,open:ft.open,face:true,lm}; }
   else rec={t:key,face:false};
   for(let k=key-8;k<=key+8;k++) S.frames.delete(k);
   S.frames.set(key,{t:rec.t,f:rec.f,open:rec.open,face:rec.face});
@@ -487,7 +489,7 @@ function processFrame(tMs){
 }
 
 /* ---------- classification ---------- */
-const FLOOR=[0.015,0.015,0.02,0.02];
+const FLOOR=[3,3,0.25,0.25];   // head pitch°, yaw°, eye-look up/down, in/out (eyes count only on big moves; tuned on real drive video)
 let MODEL=null;
 function buildModel(){
   const frames=sortedFrames(), groups={};
@@ -497,12 +499,26 @@ function buildModel(){
     arr.forEach(fr=>{fr.f.forEach((x,i)=>m[i]+=x); o+=fr.open}); m.forEach((_,i)=>m[i]/=arr.length); o/=arr.length;
     arr.forEach(fr=>fr.f.forEach((x,i)=>s[i]+=(x-m[i])**2)); s.forEach((_,i)=>s[i]=Math.sqrt(s[i]/arr.length));
     return {m,s,open:o,n:arr.length}; };
-  const road=stat(groups.road);
+  let road=stat(groups.road), auto=false;
+  if(!road){ // AUTO baseline: the pose the driver holds most of the time = road
+    let pool=frames.filter(fr=>fr.face && (!S.tasks.length || S.tasks.some(t=>fr.t>=t.t0&&fr.t<=(t.t1??Infinity))));
+    if(pool.length<30) pool=frames.filter(fr=>fr.face);
+    if(pool.length>=30){
+      const med=k=>median(pool.map(fr=>fr.f[k]));
+      let m=[0,1,2,3].map(med), sc=[0,1,2,3].map(k=>Math.max(1.4826*median(pool.map(fr=>Math.abs(fr.f[k]-m[k]))),FLOOR[k]));
+      for(let it=0;it<4;it++){ // pull the centre into the densest (road) cluster
+        const core=pool.filter(fr=>Math.hypot(...fr.f.map((x,k)=>(x-m[k])/sc[k]))<2.5); if(core.length<20) break;
+        m=[0,1,2,3].map(k=>median(core.map(fr=>fr.f[k])));
+        sc=[0,1,2,3].map(k=>Math.max(1.4826*median(core.map(fr=>Math.abs(fr.f[k]-m[k]))),FLOOR[k]));
+      }
+      road={m,s:sc,open:median(pool.map(fr=>fr.open)),n:pool.length}; auto=true;
+    }
+  }
   const offs=["screen","wheel"].map(k=>({k,st:stat(groups[k])})).filter(x=>x.st);
   if(!road){ MODEL=null; return; }
   const scale=road.s.map((x,i)=>Math.max(x,FLOOR[i]));
-  let blinkT=road.open*0.45; offs.forEach(o=>blinkT=Math.min(blinkT,o.st.open*0.6));
-  MODEL={road,offs,scale,blinkT,counts:{road:road.n,...Object.fromEntries(offs.map(o=>[o.k,o.st.n]))}};
+  const blinkT=0.45;   // eyes more than ~55% closed = blink
+  MODEL={road,offs,scale,blinkT,auto,counts:{road:auto?0:road.n,...Object.fromEntries(offs.map(o=>[o.k,o.st.n]))}};
 }
 function nd(f,m){ let d=0; for(let i=0;i<4;i++) d+=((f[i]-m[i])/MODEL.scale[i])**2; return Math.sqrt(d) }
 function isOffByFeatures(f){ const dr=nd(f,MODEL.road.m); return MODEL.offs.some(o=>nd(f,o.st.m)<dr) || dr>+$("rz").value; }
@@ -525,7 +541,9 @@ function labelSeries(frames){
     for(let k=i;k<j;k++) lab[k] = dur<300 ? prev : (isOffByFeatures(frames[k].f)?"off":"road");
     i=j-1;
   }
-  return lab.map(l=>l==="lost"?(lostAs==="off"?"off":"road"):l==="unk"?"road":l);
+  const out=lab.map(l=>l==="lost"?(lostAs==="off"?"off":"road"):l==="unk"?"road":l);
+  const sm=out.slice(); for(let i=1;i+1<out.length;i++){ if(out[i-1]===out[i+1]&&out[i]!==out[i-1]&&frames[i].face) sm[i]=out[i-1]; }
+  return sm;
 }
 function glancesIn(t0,t1){
   const frames=sortedFrames().filter(fr=>fr.t>=t0&&fr.t<=t1);
@@ -585,21 +603,37 @@ $("fileIn").onchange=e=>{
   const f=e.target.files[0]; if(!f) return;
   resetSession(); S.mode="video";
   const v=$("video"); v.srcObject=null; v.src=URL.createObjectURL(f); v.playbackRate=+$("rate").value;
-  v.onloadedmetadata=()=>{ showStage(); $("transport").style.display="flex"; updateTime(); recompute(); draw(null); };
+  v.onloadedmetadata=()=>{ showStage(); $("transport").style.display="flex"; updateTime(); recompute(); draw(null); analyzeVideo(); };
   if(!$("pid").value) $("pid").value=f.name.replace(/\.[^.]+$/,"").slice(0,24);
   if("requestVideoFrameCallback" in v){
-    const cb=(now,meta)=>{ if(S.mode!=="video") return; if(!v.paused) draw(processFrame(meta.mediaTime*1000)); v.requestVideoFrameCallback(cb); };
+    const cb=(now,meta)=>{ if(S.mode!=="video") return; if(!v.paused&&!S.analyzing) draw(S.analyzed?nearestRec(meta.mediaTime*1000):processFrame(meta.mediaTime*1000)); v.requestVideoFrameCallback(cb); };
     v.requestVideoFrameCallback(cb);
-  } else { const loop=()=>{ if(S.mode!=="video")return; if(!v.paused) draw(processFrame(v.currentTime*1000)); requestAnimationFrame(loop); }; loop(); }
+  } else { const loop=()=>{ if(S.mode!=="video")return; if(!v.paused&&!S.analyzing) draw(S.analyzed?nearestRec(v.currentTime*1000):processFrame(v.currentTime*1000)); requestAnimationFrame(loop); }; loop(); }
   e.target.value="";
 };
 $("playBtn").onclick=togglePlay;
+/* Whole-video pass: step through EVERY frame (not just what plays in real time) */
+function nearestRec(tMs){ let best=null,bd=1e9; for(let k=Math.round(tMs)-40;k<=Math.round(tMs)+40;k++){ const f=S.frames.get(k); if(f&&Math.abs(k-tMs)<bd){bd=Math.abs(k-tMs);best=f;} } return best; }
+async function analyzeVideo(){
+  const v=$("video"); if(S.analyzing||S.mode!=="video") return;
+  while(!S.landmarker){ setStatus("Loading face tracker…"); await new Promise(r=>setTimeout(r,300)); }
+  S.analyzing=true; S.analyzed=false; v.pause(); const keepT=v.currentTime;
+  const fps=30, n=Math.floor(v.duration*fps); S.frames.clear();
+  const seek=t=>new Promise(r=>{ const h=()=>{v.removeEventListener("seeked",h); r();}; v.addEventListener("seeked",h); v.currentTime=t; });
+  for(let i=0;i<=n;i++){
+    if(S.mode!=="video"){ S.analyzing=false; return; }
+    await seek(i/fps); const rec=processFrame(i/fps*1000);
+    if(i%15===0){ draw(rec); setStatus(`Analysing every frame… ${Math.round(i/n*100)}%`); $("anaBar")&&($("anaBar").style.width=(i/n*100)+"%"); }
+  }
+  await seek(keepT); S.analyzing=false; S.analyzed=true; S.fpsSamples=[];
+  setStatus(`Analysed ${S.frames.size} frames`,"ok"); toast("Whole video analysed. Now mark tasks with S / E while you play it."); recompute(); draw(nearestRec(keepT*1000));
+}
 function togglePlay(){ const v=$("video"); if(S.mode!=="video")return; if(v.paused){v.playbackRate=+$("rate").value; v.play();} else v.pause(); }
 const PLAY='<path d="M7 4v16l13-8z"/>', PAUSE='<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>';
 $("video").addEventListener("play",()=>$("playIco").innerHTML=PAUSE);
 $("video").addEventListener("pause",()=>{$("playIco").innerHTML=PLAY; recompute();});
 $("video").addEventListener("timeupdate",updateTime);
-$("video").addEventListener("seeked",()=>{updateTime(); drawTimeline();});
+$("video").addEventListener("seeked",()=>{updateTime(); drawTimeline(); if(S.analyzed&&!S.analyzing) draw(nearestRec(currentTime()));});
 $("rate").onchange=()=>{$("video").playbackRate=+$("rate").value};
 $("seek").oninput=()=>{ const v=$("video"); if(v.duration) v.currentTime=$("seek").value/1000*v.duration; };
 function updateTime(){ const v=$("video"); if(S.mode!=="video"||!v.duration) return;
@@ -609,7 +643,7 @@ function currentTime(){ return S.mode==="video"?$("video").currentTime*1000:S.mo
 function showStage(){ $("empty").style.display="none"; $("badge").style.display="flex"; $("hud").style.display="block"; }
 function resetSession(){
   const v=$("video"); if(v.srcObject){ v.srcObject.getTracks().forEach(t=>t.stop()); v.srcObject=null; }
-  S.frames.clear(); S.cal=[]; S.tasks=[]; S.excluded.clear(); S.calPending=null; MODEL=null; S.selTask=0; S.saved=false;
+  S.frames.clear(); S.cal=[]; S.tasks=[]; S.excluded.clear(); S.calPending=null; MODEL=null; S.analyzed=false; S.selTask=0; S.saved=false;
 }
 
 /* ---------- overlay ---------- */
@@ -625,7 +659,7 @@ function draw(rec){
     [[33,133],[362,263]].forEach(([a,b])=>{ctx.beginPath(); ctx.moveTo(...pt(a)); ctx.lineTo(...pt(b)); ctx.stroke();});
     ctx.fillStyle="#7df9ff"; [468,473].forEach(i=>{ctx.beginPath(); ctx.arc(...pt(i),3.4,0,7); ctx.fill();});
   }
-  const st = rec ? (rec.face ? (MODEL? classify(rec) : "unk") : "lost") : (MODEL?"unk":"unk");
+  const st = rec ? (rec.face ? (MODEL? classify(rec) : "unk") : "lost") : "unk";
   const [txt,col]=STATE[st]; const b=$("badge"); b.style.background=col; b.textContent=rec?txt:(MODEL?"Paused":"Calibrate first"); if(!rec) b.style.background="#3a3f48";
   const fps=S.fpsSamples.length>5?(S.fpsSamples.length-1)/((S.fpsSamples.at(-1)-S.fpsSamples[0])/1000):0;
   $("hud").innerHTML=`${fmtT(currentTime())}<br>${fps?fps.toFixed(0)+" fps":"– fps"}`;
@@ -680,6 +714,7 @@ window.addEventListener("resize",()=>drawTimeline());
 /* ---------- calibration ---------- */
 function startCal(label){
   if(!S.mode){ toast("Load a video or start the camera first"); return; }
+  if(S.mode==="video"&&S.analyzed){ const t0=currentTime(); S.cal.push({label,t0,t1:t0+2000}); recompute(); toast(`${({road:"Road",screen:"Screen",wheel:"Other"})[label]} calibrated from the 2 s after the playhead`); return; }
   S.calPending={label,t0:currentTime()};
   if(S.mode==="video"&&$("video").paused) togglePlay();
   draw(null);
@@ -690,7 +725,7 @@ function renderCal(){
   const c=MODEL?MODEL.counts:{};
   [["road","calRoad","stRoad","Not set"],["screen","calScreen","stScreen","Not set"],["wheel","calWheel","stWheel","Optional"]].forEach(([k,btn,st,def])=>{
     const has=S.cal.some(x=>x.label===k)&&(c[k]||0)>0;
-    $(btn).classList.toggle("set",has); $(st).textContent=has?`✓ ${c[k]} frames`:(S.cal.some(x=>x.label===k)?"Too few frames":def);
+    $(btn).classList.toggle("set",has); $(st).textContent=has?`✓ ${c[k]} frames`:(S.cal.some(x=>x.label===k)?"Too few frames":(k==="road"&&MODEL&&MODEL.auto?"Auto (most-held pose)":def));
   });
   const q=$("quality");
   if(MODEL&&MODEL.offs.length){ q.style.display="block";
@@ -705,12 +740,16 @@ function renderCal(){
 function taskNames(){ return $("taskList").value.split("\n").map(s=>s.trim()).filter(Boolean) }
 function startTask(){
   if(!S.mode){ toast("Load a video or start the camera first"); return; }
-  const open=S.tasks.find(t=>t.t1==null), now=currentTime(); if(open) open.t1=now;
+  const now=currentTime(), open=S.tasks.find(t=>t.t1==null);
+  if(open){ const nxt=S.tasks.filter(t=>t!==open&&t.t0>open.t0).map(t=>t.t0); const end=Math.min(now,...nxt); if(end-open.t0>=300) open.t1=end; else S.tasks.splice(S.tasks.indexOf(open),1); }
+  if(S.tasks.some(t=>now>=t.t0 && now<(t.t1??Infinity))){ toast("A task already covers this moment. Move the playhead past it."); recompute(); return; }
   const name=taskNames()[S.tasks.length]||`Task ${S.tasks.length+1}`;
   S.tasks.push({name,t0:now,t1:null}); S.tasks.sort((a,b)=>a.t0-b.t0); S.selTask=S.tasks.findIndex(t=>t.t1==null);
   recompute();
 }
-function endTask(){ const open=S.tasks.find(t=>t.t1==null); if(open){open.t1=currentTime(); recompute();} }
+function endTask(){ const open=S.tasks.find(t=>t.t1==null); if(!open) return; const now=currentTime();
+  if(now-open.t0<300){ toast("End is before the start. Play forward, then press End."); return; } open.t1=Math.min(now,...S.tasks.filter(t=>t!==open&&t.t0>open.t0).map(t=>t.t0)); recompute(); }
+function sanitizeTasks(){ S.tasks=S.tasks.filter(t=>t.t1==null||t.t1-t.t0>=300); S.tasks.sort((a,b)=>a.t0-b.t0); S.selTask=Math.min(S.selTask,Math.max(0,S.tasks.length-1)); }
 $("startTask").onclick=startTask; $("endTask").onclick=endTask;
 $("undoTask").onclick=()=>{ S.tasks.pop(); S.selTask=Math.max(0,S.tasks.length-1); recompute(); };
 $("editTasks").onclick=()=>{ const ta=$("taskList"), on=ta.style.display==="none"; ta.style.display=on?"block":"none"; $("tlist").style.display=on?"none":"flex"; $("editTasks").textContent=on?"Done":"Edit list"; if(!on) renderTaskList(); };
@@ -751,7 +790,7 @@ function renderSteps(){
 
 /* ---------- results ---------- */
 let LAST=[];
-function recompute(){ buildModel(); renderCal(); renderResults(); renderTaskList(); renderSteps(); drawTimeline(); }
+function recompute(){ sanitizeTasks(); buildModel(); renderCal(); renderResults(); renderTaskList(); renderSteps(); drawTimeline(); }
 function pf(ok){ return `<span class="pf ${ok?"p":"f"}">${ok?"PASS":"FAIL"}</span>` }
 function profileSVG(m){
   const W=150,H=30,max=3.0, n=m.glances.length; if(!n) return `<svg class="profile" width="${W}" height="${H}"><line x1="0" x2="${W}" y1="${H-1}" y2="${H-1}" stroke="#e4e7ec"/><text x="0" y="${H-10}" font-size="11" fill="#9aa1ad">no glances</text></svg>`;
